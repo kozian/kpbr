@@ -199,8 +199,10 @@ configure_packet_marking() {
     cat << 'EOF' > /etc/nftables.d/rules.nft
 chain mangle_prerouting {
 	type filter hook prerouting priority mangle; policy accept;
-	ip daddr @vpn_domain_set meta mark set 0x1
-	ip daddr @wan_domain_set meta mark set 0x2
+	ip daddr @wan_domain_set meta mark set 0x1
+	ip daddr @vpn_domain_set meta mark set 0x2
+    #ip daddr @vpn_domain_set meta mark set jhash ip saddr . ip daddr mod 2 map { 0 : 0x1, 1 : 0x3 }
+
 }
 EOF
     check_success "Failed to create packet marking rules" "Packet marking rules created"
@@ -331,16 +333,19 @@ WAN_INTERFACE="${WAN_INTERFACE}"
 
 logger -t kPBR -p daemon.info "Configuring kpbr for WAN=\$WAN_INTERFACE and VPN=\$VPN_INTERFACE"
 # Reset fwmark rules (will be re-added below if interfaces are present)
-ip rule del fwmark 0x1 lookup vpnroute 2>/dev/null
-ip rule del fwmark 0x2 lookup wanroute 2>/dev/null
+ip rule del fwmark 0x2 lookup vpnroute 2>/dev/null
+ip rule del fwmark 0x1 lookup wanroute 2>/dev/null
 
 # VPN interface
 VPN_STATUS=\$(ubus call network.interface."\$VPN_INTERFACE" status || :)
 if [ -n "\$VPN_STATUS" ]; then
     VPN_DEVICE=\$(echo "\$VPN_STATUS" | jsonfilter -e '@.l3_device')
+    VPN_DEVICE="\${VPN_DEVICE:-\$VPN_INTERFACE}"
     logger -t kPBR -p daemon.info "\$VPN_INTERFACE found. \"ip route replace default dev "\$VPN_DEVICE" table vpnroute\""
-    ip rule add fwmark 0x1 lookup vpnroute
+    ip rule add fwmark 0x2 lookup vpnroute
     ip route replace default dev "\$VPN_DEVICE" table vpnroute
+    ip route replace 1.1.1.1 dev "\$VPN_DEVICE"
+    ip route replace 8.8.8.8 dev "\$VPN_DEVICE"
 else
     logger -t kPBR -p daemon.err "VPN interface '\$VPN_INTERFACE' not found, check /etc/firewall.user configuration"
 fi
@@ -351,15 +356,16 @@ if [ -n "\$WAN_STATUS" ]; then
     WAN_DEVICE=\$(echo "\$WAN_STATUS" | jsonfilter -e '@.l3_device' || :)
     WAN_GW=\$(echo "\$WAN_STATUS" | jsonfilter -e '@.route[@.target="0.0.0.0"].nexthop' || :)
     logger -t kPBR -p daemon.info "\$WAN_INTERFACE found. \"ip route replace default via "\$WAN_GW" dev "\$WAN_DEVICE" table wanroute\""
-    ip rule add fwmark 0x2 lookup wanroute
+    ip rule add fwmark 0x1 lookup wanroute
     ip route replace default via "\$WAN_GW" dev "\$WAN_DEVICE" table wanroute
+    ip route replace 77.88.8.8 via "\$WAN_GW" dev "\$WAN_DEVICE"
 else
     logger -t kPBR -p daemon.err "WAN interface '\$WAN_INTERFACE' not found, check /etc/firewall.user configuration"
 fi
 
 # Add known cidrs
 while read ELEMENT; do
-    nft add element inet fw4 vpn_domain_set { \${ELEMENT} }
+    nft add element inet fw4 vpn_domain_set { \${ELEMENT} timeout never }
 done < /etc/nftables.d/vpn-cidrs.lst
 
 EOF
