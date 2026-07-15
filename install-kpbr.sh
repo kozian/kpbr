@@ -9,11 +9,12 @@
 set -e  # Exit on error
 
 # Configuration
-REPO_URL="https://raw.githubusercontent.com/kozian/kpbr/refs/heads/main/"
-NFTSET_FILE="nftset.conf"
-CIDR_FILE="vpn-cidrs.lst"
+REPO_URL="https://raw.githubusercontent.com/kozian/kpbr/refs/heads/main"
+NFTSET_PATH="/etc/dnsmasq.d/nftset.conf"
+CIDR_PATH="/etc/nftables.d/vpn-cidrs.lst"
+DNS_PATH="/etc/dnsmasq.d/dns-servers.conf"
 VPN_INTERFACE="amneziawg"
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+WAN_INTERFACE=""
 
 # Colors for output
 RED='\033[0;31m'
@@ -115,10 +116,15 @@ create_nftsets() {
     cat << 'EOF' > /etc/nftables.d/sets.nft
 set vpn_domain_set {
     type ipv4_addr
-    flags interval
+    flags interval, timeout
+    timeout 6h
+    gc-interval 10m
 }
 set wan_domain_set {
     type ipv4_addr
+    flags interval, timeout
+    timeout 6h
+    gc-interval 10m
 }
 EOF
     check_success "Failed to create nftables sets configuration" "nftables sets configuration created"
@@ -147,27 +153,35 @@ configure_dnsmasq() {
     # Create dnsmasq.d directory
     mkdir -p /etc/dnsmasq.d
     check_success "Failed to create /etc/dnsmasq.d directory" "dnsmasq.d directory created"
-    
-    # Check for local file first, download if not present
-    if [ -f "${SCRIPT_DIR}/${NFTSET_FILE}" ]; then
-        log_info "Using local ${NFTSET_FILE} file"
-        # Copy to dnsmasq.d
-        cp ${SCRIPT_DIR}/${NFTSET_FILE} /etc/dnsmasq.d/nftset.conf
-        check_success "Failed to copy nftset configuration" "nftset configuration copied"
-    else
-        log_info "Downloading nftset list from repository..."
-        wget -O /tmp/${NFTSET_FILE} ${REPO_URL}/${NFTSET_FILE}
-        check_success "Failed to download nftset list" "nftset list downloaded"
 
-        # Copy to dnsmasq.d
-        cp /tmp/${NFTSET_FILE} /etc/dnsmasq.d/nftset.conf
-        check_success "Failed to copy nftset configuration" "nftset configuration copied"
+    if [ -f "${NFTSET_PATH}" ]; then
+        log_info "${NFTSET_PATH} already exists — keeping current version. Run update-kpbr.sh to refresh."
+    else
+        log_info "Downloading nftset list to ${NFTSET_PATH}..."
+        wget -O "${NFTSET_PATH}" "${REPO_URL}${NFTSET_PATH}"
+        check_success "Failed to download nftset list" "nftset list downloaded"
+    fi
+
+    if [ -f "${DNS_PATH}" ]; then
+        log_info "${DNS_PATH} already exists — keeping current version. Run update-kpbr.sh to refresh."
+    else
+        log_info "Downloading DNS servers config to ${DNS_PATH}..."
+        wget -O "${DNS_PATH}" "${REPO_URL}${DNS_PATH}"
+        check_success "Failed to download DNS servers config" "DNS servers config downloaded"
     fi
     
     # Test dnsmasq configuration
     log_info "Testing dnsmasq configuration..."
     dnsmasq --test
     check_success "dnsmasq configuration test failed" "dnsmasq configuration is valid"
+
+    log_info "Testing dnsmasq configuration for ${NFTSET_PATH}..."
+    dnsmasq --test --conf-file=${NFTSET_PATH}
+    check_success "dnsmasq ${NFTSET_PATH} test failed" "dnsmasq ${NFTSET_PATH} is valid"
+
+    log_info "Testing dnsmasq configuration for ${DNS_PATH}..."
+    dnsmasq --test --conf-file=${DNS_PATH}
+    check_success "dnsmasq ${DNS_PATH} test failed" "dnsmasq ${DNS_PATH} is valid"
     
     # Restart dnsmasq
     log_info "Restarting dnsmasq..."
@@ -185,8 +199,10 @@ configure_packet_marking() {
     cat << 'EOF' > /etc/nftables.d/rules.nft
 chain mangle_prerouting {
 	type filter hook prerouting priority mangle; policy accept;
-	ip daddr @vpn_domain_set meta mark set 0x1
-	ip daddr @wan_domain_set meta mark set 0x2
+	ip daddr @wan_domain_set meta mark set 0x1
+	ip daddr @vpn_domain_set meta mark set 0x2
+    #ip daddr @vpn_domain_set meta mark set jhash ip saddr . ip daddr mod 2 map { 0 : 0x1, 1 : 0x3 }
+
 }
 EOF
     check_success "Failed to create packet marking rules" "Packet marking rules created"
@@ -223,45 +239,135 @@ configure_routing_tables() {
 }
 
 configure_routing_rules() {
-    # Check for local file first, download if not present
-    if [ -f "${SCRIPT_DIR}/${CIDR_FILE}" ]; then
-        log_info "Using local ${CIDR_FILE} file"
-        cp "${SCRIPT_DIR}/${CIDR_FILE}" /etc/nftables.d/vpn-cidrs.lst
-        check_success "Failed to copy CIDR configuration" "CIDR configuration copied"
+    if [ -f "${CIDR_PATH}" ]; then
+        log_info "${CIDR_PATH} already exists — keeping current version. Run update-kpbr.sh to refresh."
     else
-        log_info "Downloading CIDR for VPN from repository..."
-        wget -O /tmp/${CIDR_FILE} ${REPO_URL}/${CIDR_FILE}
+        log_info "Downloading CIDR list to ${CIDR_PATH}..."
+        wget -O "${CIDR_PATH}" "${REPO_URL}${CIDR_PATH}"
         check_success "Failed to download CIDR list" "CIDR list downloaded"
-        
-        # Copy to nftables.d
-        cp /tmp/${CIDR_FILE} /etc/nftables.d/vpn-cidrs.lst
-        check_success "Failed to copy CIDR configuration" "CIDR configuration copied"
     fi
-    
-    log_info "Step 4.2: Configuring routing rules..."
 
-    WAN_INTERFACE=$(ubus call network.interface.wan status | jsonfilter -e '@.l3_device')
-    
+    log_info "Step 4.2: Detecting VPN and WAN interfaces..."
+
+    DUMP="$(ubus call network.interface dump)"
+
+    VPN_LIST=""
+    WAN_LIST=""
+    FULL_LIST=""
+
+    for iface in $(echo "$DUMP" | jsonfilter -e '@.interface[*].interface' || :); do
+        FULL_LIST="${FULL_LIST} ${iface}"
+
+        [ "$iface" = "loopback" ] && continue
+
+        DEVICE=$(echo "$DUMP" | jsonfilter -e "@.interface[@.interface='$iface'].l3_device" || :)
+        echo "$DEVICE" | grep -Eq '^lo$' && continue
+
+        UP=$(echo "$DUMP" | jsonfilter -e "@.interface[@.interface='$iface'].up" || :)
+        [ "$UP" != "true" ] && continue
+
+        PROTO=$(echo "$DUMP" | jsonfilter -e "@.interface[@.interface='$iface'].proto" || :)
+        if echo "$PROTO"  | grep -Eq 'wgserver|wgclient|wireguard|openvpn|amnezia' \
+        || echo "$DEVICE" | grep -Eq 'amneziawg|awg|wg|tun|sing'; then
+            VPN_LIST="${VPN_LIST} ${iface}"
+            continue
+        fi
+
+        GW=$(echo "$DUMP" | jsonfilter -e "@.interface[@.interface='$iface'].route[@.target='0.0.0.0' && @.mask=0].nexthop" || :)
+        if [ -n "$GW" ]; then
+            WAN_LIST="${WAN_LIST} ${iface}"
+        fi
+    done
+
+    VPN_LIST="${VPN_LIST# }"
+    WAN_LIST="${WAN_LIST# }"
+    FULL_LIST="${FULL_LIST# }"
+
+    log_info "Detected VPN candidates: ${VPN_LIST:-<none>}"
+    log_info "Detected WAN candidates: ${WAN_LIST:-<none>}"
+
+    # Resolve VPN_INTERFACE
+    if [ -n "$VPN_INTERFACE" ] && echo " $FULL_LIST " | grep -q " $VPN_INTERFACE "; then
+        log_info "Using configured VPN interface: $VPN_INTERFACE"
+    else
+        VPN_COUNT=$(echo "$VPN_LIST" | wc -w)
+        if [ "$VPN_COUNT" -eq 1 ]; then
+            VPN_INTERFACE="$VPN_LIST"
+            log_info "Auto-detected VPN interface: $VPN_INTERFACE"
+        elif [ "$VPN_COUNT" -eq 0 ]; then
+            log_error "No active VPN interface detected. Configure VPN first or set VPN_INTERFACE."
+            exit 1
+        else
+            log_error "VPN_INTERFACE=$VPN_INTERFACE does not match VPN interfaces detected: $VPN_LIST"
+            log_error "Set VPN_INTERFACE to one of them and re-run the installer."
+            exit 1
+        fi
+    fi
+
+    # Resolve WAN_INTERFACE
+    if [ -n "$WAN_INTERFACE" ] && echo " $WAN_LIST " | grep -q " $WAN_INTERFACE "; then
+        log_info "Using configured WAN interface: $WAN_INTERFACE"
+    else
+        WAN_COUNT=$(echo "$WAN_LIST" | wc -w)
+        if [ "$WAN_COUNT" -eq 1 ]; then
+            WAN_INTERFACE="$WAN_LIST"
+            log_info "Auto-detected WAN interface: $WAN_INTERFACE"
+        elif [ "$WAN_COUNT" -eq 0 ]; then
+            log_error "No WAN interface with default route detected."
+            exit 1
+        else
+            log_error "Multiple WAN interfaces detected: $WAN_LIST"
+            log_error "Set WAN_INTERFACE to one of them and re-run the installer."
+            exit 1
+        fi
+    fi
+
+    log_info "Step 4.3: Generating /etc/firewall.user..."
+
     cat << EOF > /etc/firewall.user
 #!/bin/sh
 # KPBR routing rules
 
-# Add routing rules (remove old ones)
-ip rule del fwmark 0x1 lookup vpnroute 2>/dev/null
-ip rule del fwmark 0x2 lookup wanroute 2>/dev/null
-ip rule add fwmark 0x1 lookup vpnroute
-ip rule add fwmark 0x2 lookup wanroute
+VPN_INTERFACE="${VPN_INTERFACE}"
+WAN_INTERFACE="${WAN_INTERFACE}"
 
-# Add routes
-WAN_GW=\$(ubus call network.interface.wan status | jsonfilter -e '@.route[@.target="0.0.0.0"].nexthop')
+logger -t kPBR -p daemon.info "Configuring kpbr for WAN=\$WAN_INTERFACE and VPN=\$VPN_INTERFACE"
+# Reset fwmark rules (will be re-added below if interfaces are present)
+ip rule del fwmark 0x2 lookup vpnroute 2>/dev/null
+ip rule del fwmark 0x1 lookup wanroute 2>/dev/null
 
-ip route add default dev ${VPN_INTERFACE} table vpnroute
-ip route add default via \${WAN_GW} dev ${WAN_INTERFACE} table wanroute
+# VPN interface
+VPN_STATUS=\$(ubus call network.interface."\$VPN_INTERFACE" status || :)
+if [ -n "\$VPN_STATUS" ]; then
+    VPN_DEVICE=\$(echo "\$VPN_STATUS" | jsonfilter -e '@.l3_device')
+    VPN_DEVICE="\${VPN_DEVICE:-\$VPN_INTERFACE}"
+    logger -t kPBR -p daemon.info "\$VPN_INTERFACE found. \"ip route replace default dev "\$VPN_DEVICE" table vpnroute\""
+    ip rule add fwmark 0x2 lookup vpnroute
+    ip route replace default dev "\$VPN_DEVICE" table vpnroute
+    ip route replace 1.1.1.1 dev "\$VPN_DEVICE"
+    ip route replace 8.8.8.8 dev "\$VPN_DEVICE"
+else
+    logger -t kPBR -p daemon.err "VPN interface '\$VPN_INTERFACE' not found, check /etc/firewall.user configuration"
+fi
+
+# WAN interface
+WAN_STATUS=\$(ubus call network.interface."\$WAN_INTERFACE" status || :)
+if [ -n "\$WAN_STATUS" ]; then
+    WAN_DEVICE=\$(echo "\$WAN_STATUS" | jsonfilter -e '@.l3_device' || :)
+    WAN_GW=\$(echo "\$WAN_STATUS" | jsonfilter -e '@.route[@.target="0.0.0.0"].nexthop' || :)
+    logger -t kPBR -p daemon.info "\$WAN_INTERFACE found. \"ip route replace default via "\$WAN_GW" dev "\$WAN_DEVICE" table wanroute\""
+    ip rule add fwmark 0x1 lookup wanroute
+    ip route replace default via "\$WAN_GW" dev "\$WAN_DEVICE" table wanroute
+    ip route replace 77.88.8.8 via "\$WAN_GW" dev "\$WAN_DEVICE"
+else
+    logger -t kPBR -p daemon.err "WAN interface '\$WAN_INTERFACE' not found, check /etc/firewall.user configuration"
+fi
 
 # Add known cidrs
 while read ELEMENT; do
-    nft add element inet fw4 vpn_domain_set { \${ELEMENT} }
+    nft add element inet fw4 vpn_domain_set { \${ELEMENT} timeout never }
 done < /etc/nftables.d/vpn-cidrs.lst
+
 EOF
     
     check_success "Failed to create firewall.user script" "firewall.user script created"
@@ -316,18 +422,10 @@ main() {
     log_info "Configuration summary:"
     echo "  - VPN Interface: $VPN_INTERFACE"
     echo "  - WAN Interface: $WAN_INTERFACE"
-    echo "  - WAN Gateway: $WAN_GATEWAY"
-    echo ""
-    log_info "You can verify the setup with:"
-    echo "  - nft list set inet fw4 vpn_domain_set"
-    echo "  - nft list set inet fw4 wan_domain_set"
-    echo "  - ip rule show"
-    echo "  - ip route show table vpnroute"
-    echo "  - ip route show table wanroute"
     echo ""
     echo "test kpbr:    sh <(wget -O - https://raw.githubusercontent.com/kozian/kpbr/refs/heads/main/test-kpbr.sh)"
     echo "update lists: sh <(wget -O - https://raw.githubusercontent.com/kozian/kpbr/refs/heads/main/update-kpbr.sh)"
-    echo "uninstall:    sh <(wget -O - https://raw.githubusercontent.com/kozian/kpbr/refs/heads/test/uninstall-kpbr.sh)"
+    echo "uninstall:    sh <(wget -O - https://raw.githubusercontent.com/kozian/kpbr/refs/heads/main/uninstall-kpbr.sh)"
 }
 
 # Run main function
