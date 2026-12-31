@@ -20,9 +20,10 @@ LOG_FILE="/var/log/kpbr-update.log"
 TIMESTAMP=$(date +"%Y%m%d_%H%M%S")
 
 # Backup file names
-NFTSET_BACKUP="${NFTSET_PATH}_${TIMESTAMP}.bak"
-CIDR_BACKUP="${CIDR_PATH}_${TIMESTAMP}.bak"
-DNS_BACKUP="${DNS_PATH}_${TIMESTAMP}.bak"
+BACKUP_DIR="/etc/dnsmasq.d/backups"
+NFTSET_BACKUP="${BACKUP_DIR}/${NFTSET_FILE}_${TIMESTAMP}.bak"
+CIDR_BACKUP="${BACKUP_DIR}/${CIDR_FILE}_${TIMESTAMP}.bak"
+DNS_BACKUP="${BACKUP_DIR}/${DNS_FILE}_${TIMESTAMP}.bak"
 
 # Colors for output
 RED='\033[0;31m'
@@ -162,7 +163,10 @@ check_differences() {
 ###############################################################################
 
 create_backups() {
-    #log_info "Creating backups..."
+    if ! mkdir -p "$BACKUP_DIR"; then
+        log_error "Failed to create backup directory: ${BACKUP_DIR}"
+        return 1
+    fi
 
     # Backup nftset.conf
     if ! cp "$NFTSET_PATH" "$NFTSET_BACKUP"; then
@@ -199,19 +203,19 @@ cleanup_old_backups() {
     log_info "Cleaning old backups (keeping last 5 for each file)..."
 
     # Cleanup old nftset.conf backups
-    ls -t "${NFTSET_PATH}_"*.bak 2>/dev/null | tail -n +6 | while read old_backup; do
+    ls -t "${BACKUP_DIR}/${NFTSET_FILE}_"*.bak 2>/dev/null | tail -n +6 | while read old_backup; do
         rm -f "$old_backup"
         log_info "Removed old backup: ${old_backup}"
     done
 
     # Cleanup old vpn-cidrs.lst backups
-    ls -t "${CIDR_PATH}_"*.bak 2>/dev/null | tail -n +6 | while read old_backup; do
+    ls -t "${BACKUP_DIR}/${CIDR_FILE}_"*.bak 2>/dev/null | tail -n +6 | while read old_backup; do
         rm -f "$old_backup"
         log_info "Removed old backup: ${old_backup}"
     done
 
     # Cleanup old dns-servers.conf backups
-    ls -t "${DNS_PATH}_"*.bak 2>/dev/null | tail -n +6 | while read old_backup; do
+    ls -t "${BACKUP_DIR}/${DNS_FILE}_"*.bak 2>/dev/null | tail -n +6 | while read old_backup; do
         rm -f "$old_backup"
         log_info "Removed old backup: ${old_backup}"
     done

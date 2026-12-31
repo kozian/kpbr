@@ -248,8 +248,9 @@ cat /var/log/kpbr-update.log
 
 Скрипт автоматически создает резервные копии перед обновлением:
 
-- `/etc/dnsmasq.d/nftset.conf_YYYYMMDD_HHMMSS.bak`
-- `/etc/nftables.d/vpn-cidrs.lst_YYYYMMDD_HHMMSS.bak`
+- `/etc/dnsmasq.d/backups/nftset.conf_YYYYMMDD_HHMMSS.bak`
+- `/etc/dnsmasq.d/backups/dns-servers.conf_YYYYMMDD_HHMMSS.bak`
+- `/etc/dnsmasq.d/backups/vpn-cidrs.lst_YYYYMMDD_HHMMSS.bak`
 
 Хранятся последние 5 резервных копий для каждого файла. Старые копии автоматически удаляются.
 
@@ -259,12 +260,12 @@ cat /var/log/kpbr-update.log
 
 ```bash
 # Посмотреть доступные резервные копии
-ls -la /etc/dnsmasq.d/*.bak
-ls -la /etc/nftables.d/*.bak
+ls -la /etc/dnsmasq.d/backups/*.bak
 
 # Восстановить из резервной копии (замените TIMESTAMP на нужную дату)
-cp /etc/dnsmasq.d/nftset.conf_TIMESTAMP.bak /etc/dnsmasq.d/nftset.conf
-cp /etc/nftables.d/vpn-cidrs.lst_TIMESTAMP.bak /etc/nftables.d/vpn-cidrs.lst
+cp /etc/dnsmasq.d/backups/nftset.conf_TIMESTAMP.bak /etc/dnsmasq.d/nftset.conf
+cp /etc/dnsmasq.d/backups/dns-servers.conf_TIMESTAMP.bak /etc/dnsmasq.d/dns-servers.conf
+cp /etc/dnsmasq.d/backups/vpn-cidrs.lst_TIMESTAMP.bak /etc/nftables.d/vpn-cidrs.lst
 
 # Перезапустить сервисы
 /etc/init.d/dnsmasq restart
