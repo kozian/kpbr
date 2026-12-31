@@ -12,18 +12,22 @@ set -e  # Exit on error
 REPO_URL="https://raw.githubusercontent.com/kozian/kpbr/refs/heads/main"
 NFTSET_PATH="/etc/dnsmasq.d/nftset.conf"
 CIDR_PATH="/etc/nftables.d/vpn-cidrs.lst"
+WAN_CIDR_PATH="/etc/nftables.d/wan-cidrs.lst"
 DNS_PATH="/etc/dnsmasq.d/dns-servers.conf"
 NFTSET_FILE=$(basename "$NFTSET_PATH")
 CIDR_FILE=$(basename "$CIDR_PATH")
+WAN_CIDR_FILE=$(basename "$WAN_CIDR_PATH")
 DNS_FILE=$(basename "$DNS_PATH")
 LOG_FILE="/var/log/kpbr-update.log"
 TIMESTAMP=$(date +"%Y%m%d_%H%M%S")
 
 # Backup file names
-BACKUP_DIR="/etc/dnsmasq.d/backups"
-NFTSET_BACKUP="${BACKUP_DIR}/${NFTSET_FILE}_${TIMESTAMP}.bak"
-CIDR_BACKUP="${BACKUP_DIR}/${CIDR_FILE}_${TIMESTAMP}.bak"
-DNS_BACKUP="${BACKUP_DIR}/${DNS_FILE}_${TIMESTAMP}.bak"
+DNSMASQ_BACKUP_DIR="/etc/dnsmasq.d/backups"
+NFTABLES_BACKUP_DIR="/etc/nftables.d/backups"
+NFTSET_BACKUP="${DNSMASQ_BACKUP_DIR}/${NFTSET_FILE}_${TIMESTAMP}.bak"
+CIDR_BACKUP="${NFTABLES_BACKUP_DIR}/${CIDR_FILE}_${TIMESTAMP}.bak"
+WAN_CIDR_BACKUP="${NFTABLES_BACKUP_DIR}/${WAN_CIDR_FILE}_${TIMESTAMP}.bak"
+DNS_BACKUP="${DNSMASQ_BACKUP_DIR}/${DNS_FILE}_${TIMESTAMP}.bak"
 
 # Colors for output
 RED='\033[0;31m'
@@ -100,7 +104,13 @@ download_files() {
     log_info "Downloading ${REPO_URL}${CIDR_PATH}"
     if ! wget -q -O "/tmp/${CIDR_FILE}.new" "${REPO_URL}${CIDR_PATH}"; then
         log_error "Failed to download ${CIDR_FILE}"
-        rm -f "/tmp/${NFTSET_FILE}.new"
+        return 1
+    fi
+
+    # Download wan-cidrs.lst
+    log_info "Downloading ${REPO_URL}${WAN_CIDR_PATH}"
+    if ! wget -q -O "/tmp/${WAN_CIDR_FILE}.new" "${REPO_URL}${WAN_CIDR_PATH}"; then
+        log_error "Failed to download ${WAN_CIDR_FILE}"
         return 1
     fi
 
@@ -108,7 +118,6 @@ download_files() {
     log_info "Downloading ${REPO_URL}${DNS_PATH}"
     if ! wget -q -O "/tmp/${DNS_FILE}.new" "${REPO_URL}${DNS_PATH}"; then
         log_error "Failed to download ${DNS_FILE}"
-        rm -f "/tmp/${NFTSET_FILE}.new" "/tmp/${CIDR_FILE}.new"
         return 1
     fi
 
@@ -141,6 +150,14 @@ check_differences() {
         log_info "No changes in ${CIDR_FILE}"
     fi
 
+    # Compare wan-cidrs.lst
+    if ! cmp -s "$WAN_CIDR_PATH" "/tmp/${WAN_CIDR_FILE}.new"; then
+        log_info "Changes detected in ${WAN_CIDR_FILE}"
+        has_changes=1
+    else
+        log_info "No changes in ${WAN_CIDR_FILE}"
+    fi
+
     # Compare dns-servers.conf
     if ! cmp -s "$DNS_PATH" "/tmp/${DNS_FILE}.new"; then
         log_info "Changes detected in ${DNS_FILE}"
@@ -163,10 +180,12 @@ check_differences() {
 ###############################################################################
 
 create_backups() {
-    if ! mkdir -p "$BACKUP_DIR"; then
-        log_error "Failed to create backup directory: ${BACKUP_DIR}"
-        return 1
-    fi
+    for backup_dir in "$DNSMASQ_BACKUP_DIR" "$NFTABLES_BACKUP_DIR"; do
+        if ! mkdir -p "$backup_dir"; then
+            log_error "Failed to create backup directory: ${backup_dir}"
+            return 1
+        fi
+    done
 
     # Backup nftset.conf
     if ! cp "$NFTSET_PATH" "$NFTSET_BACKUP"; then
@@ -181,6 +200,17 @@ create_backups() {
         return 1
     fi
     log_info "Backed up to ${CIDR_BACKUP}"
+
+    # Backup wan-cidrs.lst
+    if [ -f "$WAN_CIDR_PATH" ]; then
+        if ! cp "$WAN_CIDR_PATH" "$WAN_CIDR_BACKUP"; then
+            log_error "Failed to backup ${WAN_CIDR_FILE}"
+            return 1
+        fi
+        log_info "Backed up to ${WAN_CIDR_BACKUP}"
+    else
+        WAN_CIDR_BACKUP=""
+    fi
 
     # Backup dns-servers.conf
     if ! cp "$DNS_PATH" "$DNS_BACKUP"; then
@@ -203,19 +233,25 @@ cleanup_old_backups() {
     log_info "Cleaning old backups (keeping last 5 for each file)..."
 
     # Cleanup old nftset.conf backups
-    ls -t "${BACKUP_DIR}/${NFTSET_FILE}_"*.bak 2>/dev/null | tail -n +6 | while read old_backup; do
+    ls -t "${DNSMASQ_BACKUP_DIR}/${NFTSET_FILE}_"*.bak 2>/dev/null | tail -n +6 | while read old_backup; do
         rm -f "$old_backup"
         log_info "Removed old backup: ${old_backup}"
     done
 
     # Cleanup old vpn-cidrs.lst backups
-    ls -t "${BACKUP_DIR}/${CIDR_FILE}_"*.bak 2>/dev/null | tail -n +6 | while read old_backup; do
+    ls -t "${NFTABLES_BACKUP_DIR}/${CIDR_FILE}_"*.bak 2>/dev/null | tail -n +6 | while read old_backup; do
+        rm -f "$old_backup"
+        log_info "Removed old backup: ${old_backup}"
+    done
+
+    # Cleanup old wan-cidrs.lst backups
+    ls -t "${NFTABLES_BACKUP_DIR}/${WAN_CIDR_FILE}_"*.bak 2>/dev/null | tail -n +6 | while read old_backup; do
         rm -f "$old_backup"
         log_info "Removed old backup: ${old_backup}"
     done
 
     # Cleanup old dns-servers.conf backups
-    ls -t "${BACKUP_DIR}/${DNS_FILE}_"*.bak 2>/dev/null | tail -n +6 | while read old_backup; do
+    ls -t "${DNSMASQ_BACKUP_DIR}/${DNS_FILE}_"*.bak 2>/dev/null | tail -n +6 | while read old_backup; do
         rm -f "$old_backup"
         log_info "Removed old backup: ${old_backup}"
     done
@@ -241,6 +277,13 @@ update_files() {
         return 1
     fi
     log_info "Updated ${CIDR_PATH}"
+
+    # Update wan-cidrs.lst
+    if ! cp "/tmp/${WAN_CIDR_FILE}.new" "$WAN_CIDR_PATH"; then
+        log_error "Failed to update ${WAN_CIDR_FILE}"
+        return 1
+    fi
+    log_info "Updated ${WAN_CIDR_PATH}"
 
     # Update dns-servers.conf
     if ! cp "/tmp/${DNS_FILE}.new" "$DNS_PATH"; then
@@ -332,6 +375,14 @@ rollback() {
         log_info "Restored ${CIDR_FILE}"
     fi
 
+    # Restore wan-cidrs.lst
+    if [ -f "$WAN_CIDR_BACKUP" ]; then
+        cp "$WAN_CIDR_BACKUP" "$WAN_CIDR_PATH"
+        log_info "Restored ${WAN_CIDR_FILE}"
+    elif [ -z "$WAN_CIDR_BACKUP" ]; then
+        rm -f "$WAN_CIDR_PATH"
+    fi
+
     # Restore dns-servers.conf
     if [ -f "$DNS_BACKUP" ]; then
         cp "$DNS_BACKUP" "$DNS_PATH"
@@ -356,6 +407,7 @@ cleanup_temp_files() {
     log_info "Cleaning up temporary files..."
     rm -f "/tmp/${NFTSET_FILE}.new"
     rm -f "/tmp/${CIDR_FILE}.new"
+    rm -f "/tmp/${WAN_CIDR_FILE}.new"
     rm -f "/tmp/${DNS_FILE}.new"
 }
 

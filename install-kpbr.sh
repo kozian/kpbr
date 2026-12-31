@@ -12,6 +12,7 @@ set -e  # Exit on error
 REPO_URL="https://raw.githubusercontent.com/kozian/kpbr/refs/heads/main"
 NFTSET_PATH="/etc/dnsmasq.d/nftset.conf"
 CIDR_PATH="/etc/nftables.d/vpn-cidrs.lst"
+WAN_CIDR_PATH="/etc/nftables.d/wan-cidrs.lst"
 DNS_PATH="/etc/dnsmasq.d/dns-servers.conf"
 VPN_INTERFACE="amneziawg"
 WAN_INTERFACE=""
@@ -239,13 +240,15 @@ configure_routing_tables() {
 }
 
 configure_routing_rules() {
-    if [ -f "${CIDR_PATH}" ]; then
-        log_info "${CIDR_PATH} already exists — keeping current version. Run update-kpbr.sh to refresh."
-    else
-        log_info "Downloading CIDR list to ${CIDR_PATH}..."
-        wget -O "${CIDR_PATH}" "${REPO_URL}${CIDR_PATH}"
-        check_success "Failed to download CIDR list" "CIDR list downloaded"
-    fi
+    for cidr_path in "$CIDR_PATH" "$WAN_CIDR_PATH"; do
+        if [ -f "$cidr_path" ]; then
+            log_info "$cidr_path already exists — keeping current version. Run update-kpbr.sh to refresh."
+        else
+            log_info "Downloading CIDR list to $cidr_path..."
+            wget -O "$cidr_path" "${REPO_URL}${cidr_path}"
+            check_success "Failed to download $cidr_path" "Downloaded $cidr_path"
+        fi
+    done
 
     log_info "Step 4.2: Detecting VPN and WAN interfaces..."
 
@@ -367,6 +370,11 @@ fi
 while read ELEMENT; do
     nft add element inet fw4 vpn_domain_set { \${ELEMENT} timeout never }
 done < /etc/nftables.d/vpn-cidrs.lst
+
+while IFS= read -r ELEMENT || [ -n "\$ELEMENT" ]; do
+    [ -n "\$ELEMENT" ] || continue
+    nft add element inet fw4 wan_domain_set { "\${ELEMENT}" timeout never }
+done < /etc/nftables.d/wan-cidrs.lst
 
 EOF
     

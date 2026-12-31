@@ -1,7 +1,7 @@
 # Краткое описание
   - install-kpbr.sh - настраивает маршрутизацию по доменным именам.
   - test-kpbr.sh - диагностическая проверка по настройке kpbr
-  - update-kpbr.sh - обновляет списки nftset.conf и vpn-cidrs.lst на актуальные из репы.
+  - update-kpbr.sh - обновляет списки nftset.conf, vpn-cidrs.lst и wan-cidrs.lst на актуальные из репы.
   - uninstall-kpbr.sh - удаляет kpbr.
   - create-nftsets.sh - служебный скрипт для создания nftset.conf из файлов со списками доменов (из source/)
 
@@ -10,6 +10,7 @@
 Основные файлы. Они собираются вручную из других. 
   - wan-full.lst: сборный файл всех доменов, которые должны ходить напрямую без VPN
   - vpn-full.lst: сборный файл всех доменов, которые должны ходить через VPN
+  - etc/nftables.d/wan-cidrs.lst: статические адреса WAN, включая DNS для .ru, .su и .рф
   - etc/nftables.d/vpn-cidrs.lst: сборный файл всех CIDR, которые должны ходить через VPN
 wan-full.lst и vpn-full.lst используются для генерации nftset.conf скриптом create-nftsets.sh
 
@@ -30,7 +31,7 @@ wan-full.lst и vpn-full.lst используются для генерации 
 Использует два списка. 
   - WAN - для маршрутизации напрямую, 
   - VPN - для маршрутизации через интерфейс VPN.
-Список IP и доменных имен берется из приложенных nftset.conf и vpn-cidrs.lst.
+Список IP и доменных имен берется из приложенных nftset.conf, vpn-cidrs.lst и wan-cidrs.lst.
 
 VPN- и WAN-интерфейсы определяются автоматически через `ubus call network.interface dump`:
   - VPN-кандидат: интерфейс с `proto` = `wgserver|wgclient|wireguard|openvpn|amnezia` или l3-устройством `amneziawg|awg|wg|tun|sing`.
@@ -75,6 +76,7 @@ wget https://raw.githubusercontent.com/kozian/kpbr/refs/heads/main/install-kpbr.
 mkdir -p /etc/dnsmasq.d /etc/nftables.d
 wget -O /etc/dnsmasq.d/nftset.conf    https://raw.githubusercontent.com/kozian/kpbr/refs/heads/main/etc/dnsmasq.d/nftset.conf
 wget -O /etc/nftables.d/vpn-cidrs.lst https://raw.githubusercontent.com/kozian/kpbr/refs/heads/main/etc/nftables.d/vpn-cidrs.lst
+wget -O /etc/nftables.d/wan-cidrs.lst https://raw.githubusercontent.com/kozian/kpbr/refs/heads/main/etc/nftables.d/wan-cidrs.lst
 chmod +x install-kpbr.sh
 ./install-kpbr.sh
 ```
@@ -115,6 +117,7 @@ chmod +x uninstall-kpbr.sh
 REPO_URL="https://raw.githubusercontent.com/kozian/kpbr/refs/heads/main"
 NFTSET_PATH="/etc/dnsmasq.d/nftset.conf"
 CIDR_PATH="/etc/nftables.d/vpn-cidrs.lst"
+WAN_CIDR_PATH="/etc/nftables.d/wan-cidrs.lst"
 DNS_PATH="/etc/dnsmasq.d/dns-servers.conf"
 
 # Имя VPN-интерфейса (как в /etc/config/network). Пустое значение — автоопределение.
@@ -195,7 +198,7 @@ dnsmasq --test --conf-file=/etc/dnsmasq.d/dns-servers.conf
 
 ### Что делает скрипт обновления
 
-- 📥 Скачивает новые версии файлов `nftset.conf` и `vpn-cidrs.lst` из репозитория
+- 📥 Скачивает новые версии файлов `nftset.conf`, `vpn-cidrs.lst`, `wan-cidrs.lst` и `dns-servers.conf` из репозитория
 - 🔍 Проверяет наличие изменений (если изменений нет - выходит)
 - 💾 Создает резервные копии текущих файлов с временной меткой
 - 🔄 Обновляет файлы
@@ -244,13 +247,25 @@ chmod +x update-kpbr.sh
 cat /var/log/kpbr-update.log
 ```
 
+### Переход на статический список WAN
+
+На старой установке запустите новую версию `update-kpbr.sh`, чтобы скачать `wan-cidrs.lst`. Затем один раз добавьте в конец `/etc/firewall.user` следующий блок и выполните `/etc/firewall.user`. При новой установке этот блок создаётся автоматически.
+
+```sh
+while IFS= read -r ELEMENT || [ -n "$ELEMENT" ]; do
+    [ -n "$ELEMENT" ] || continue
+    nft add element inet fw4 wan_domain_set { "${ELEMENT}" timeout never }
+done < /etc/nftables.d/wan-cidrs.lst
+```
+
 ### Резервные копии
 
 Скрипт автоматически создает резервные копии перед обновлением:
 
 - `/etc/dnsmasq.d/backups/nftset.conf_YYYYMMDD_HHMMSS.bak`
 - `/etc/dnsmasq.d/backups/dns-servers.conf_YYYYMMDD_HHMMSS.bak`
-- `/etc/dnsmasq.d/backups/vpn-cidrs.lst_YYYYMMDD_HHMMSS.bak`
+- `/etc/nftables.d/backups/vpn-cidrs.lst_YYYYMMDD_HHMMSS.bak`
+- `/etc/nftables.d/backups/wan-cidrs.lst_YYYYMMDD_HHMMSS.bak`
 
 Хранятся последние 5 резервных копий для каждого файла. Старые копии автоматически удаляются.
 
@@ -261,11 +276,13 @@ cat /var/log/kpbr-update.log
 ```bash
 # Посмотреть доступные резервные копии
 ls -la /etc/dnsmasq.d/backups/*.bak
+ls -la /etc/nftables.d/backups/*.bak
 
 # Восстановить из резервной копии (замените TIMESTAMP на нужную дату)
 cp /etc/dnsmasq.d/backups/nftset.conf_TIMESTAMP.bak /etc/dnsmasq.d/nftset.conf
 cp /etc/dnsmasq.d/backups/dns-servers.conf_TIMESTAMP.bak /etc/dnsmasq.d/dns-servers.conf
-cp /etc/dnsmasq.d/backups/vpn-cidrs.lst_TIMESTAMP.bak /etc/nftables.d/vpn-cidrs.lst
+cp /etc/nftables.d/backups/vpn-cidrs.lst_TIMESTAMP.bak /etc/nftables.d/vpn-cidrs.lst
+cp /etc/nftables.d/backups/wan-cidrs.lst_TIMESTAMP.bak /etc/nftables.d/wan-cidrs.lst
 
 # Перезапустить сервисы
 /etc/init.d/dnsmasq restart
