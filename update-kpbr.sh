@@ -9,7 +9,15 @@
 set -e  # Exit on error
 
 # Configuration
-REPO_URL="https://raw.githubusercontent.com/kozian/kpbr/refs/heads/main"
+KPBR_CHANNEL=${KPBR_CHANNEL-main}
+case "$KPBR_CHANNEL" in
+    main|dev) ;;
+    *)
+        echo "[kPBR] ERROR: KPBR_CHANNEL must be main or dev" >&2
+        exit 1
+        ;;
+esac
+REPO_URL="https://raw.githubusercontent.com/kozian/kpbr/refs/heads/${KPBR_CHANNEL}"
 NFTSET_PATH="/etc/dnsmasq.d/nftset.conf"
 CIDR_PATH="/etc/nftables.d/vpn-cidrs.lst"
 WAN_CIDR_PATH="/etc/nftables.d/wan-cidrs.lst"

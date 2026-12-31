@@ -110,11 +110,26 @@ chmod +x uninstall-kpbr.sh
 
 ## Конфигурация
 
+Переменная окружения `KPBR_CHANNEL` выбирает ветку для загрузки конфигураций и списков. Если переменная не задана, используется `main`. Допустимы только `main` и `dev`. При пустом или неизвестном значении скрипт завершится с ошибкой.
+
+Примеры запуска локальных скриптов с данными из `dev`:
+
+```sh
+KPBR_CHANNEL=dev sh install-kpbr.sh
+KPBR_CHANNEL=dev sh update-kpbr.sh
+```
+
+Выбор действует только на указанный запуск. Чтобы скачать и сам скрипт из `dev`, укажите эту ветку также в URL:
+
+```sh
+wget -qO- https://raw.githubusercontent.com/kozian/kpbr/refs/heads/dev/update-kpbr.sh | KPBR_CHANNEL=dev sh
+```
+
 Если нужно изменить настройки, отредактируйте переменные в начале скрипта:
 
 ```bash
 # Откуда скачивать nftset и CIDR файлы
-REPO_URL="https://raw.githubusercontent.com/kozian/kpbr/refs/heads/main"
+REPO_URL="https://raw.githubusercontent.com/kozian/kpbr/refs/heads/${KPBR_CHANNEL}"
 NFTSET_PATH="/etc/dnsmasq.d/nftset.conf"
 CIDR_PATH="/etc/nftables.d/vpn-cidrs.lst"
 WAN_CIDR_PATH="/etc/nftables.d/wan-cidrs.lst"

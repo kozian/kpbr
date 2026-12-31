@@ -9,7 +9,15 @@
 set -e  # Exit on error
 
 # Configuration
-REPO_URL="https://raw.githubusercontent.com/kozian/kpbr/refs/heads/main"
+KPBR_CHANNEL=${KPBR_CHANNEL-main}
+case "$KPBR_CHANNEL" in
+    main|dev) ;;
+    *)
+        echo "[kPBR] ERROR: KPBR_CHANNEL must be main or dev" >&2
+        exit 1
+        ;;
+esac
+REPO_URL="https://raw.githubusercontent.com/kozian/kpbr/refs/heads/${KPBR_CHANNEL}"
 NFTSET_PATH="/etc/dnsmasq.d/nftset.conf"
 CIDR_PATH="/etc/nftables.d/vpn-cidrs.lst"
 WAN_CIDR_PATH="/etc/nftables.d/wan-cidrs.lst"
@@ -368,12 +376,12 @@ fi
 
 # Add known cidrs
 while read ELEMENT; do
-    nft add element inet fw4 vpn_domain_set { \${ELEMENT} timeout never }
+    nft add element inet fw4 vpn_domain_set { \${ELEMENT} }
 done < /etc/nftables.d/vpn-cidrs.lst
 
 while IFS= read -r ELEMENT || [ -n "\$ELEMENT" ]; do
     [ -n "\$ELEMENT" ] || continue
-    nft add element inet fw4 wan_domain_set { "\${ELEMENT}" timeout never }
+    nft add element inet fw4 wan_domain_set { "\${ELEMENT}" }
 done < /etc/nftables.d/wan-cidrs.lst
 
 EOF
@@ -431,9 +439,9 @@ main() {
     echo "  - VPN Interface: $VPN_INTERFACE"
     echo "  - WAN Interface: $WAN_INTERFACE"
     echo ""
-    echo "test kpbr:    sh <(wget -O - https://raw.githubusercontent.com/kozian/kpbr/refs/heads/main/test-kpbr.sh)"
-    echo "update lists: sh <(wget -O - https://raw.githubusercontent.com/kozian/kpbr/refs/heads/main/update-kpbr.sh)"
-    echo "uninstall:    sh <(wget -O - https://raw.githubusercontent.com/kozian/kpbr/refs/heads/main/uninstall-kpbr.sh)"
+    echo "test kpbr:    sh <(wget -O - ${REPO_URL}/test-kpbr.sh)"
+    echo "update lists: KPBR_CHANNEL=${KPBR_CHANNEL} sh <(wget -O - ${REPO_URL}/update-kpbr.sh)"
+    echo "uninstall:    sh <(wget -O - ${REPO_URL}/uninstall-kpbr.sh)"
 }
 
 # Run main function
